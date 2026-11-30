@@ -72,3 +72,11 @@ test('показ: пустые списки мышц — без фразы «Р�
   assert.deepEqual(st.map((s) => s.text), ['2\u00a0×\u00a08, отдых 60 с.', 'Вниз.', 'Держи. Тянутся икры.']);
   for (const ex of EXERCISES) for (const s of buildSteps(ex)) assert.ok(!/(Работают|Тянутся|Беречь:)\s*\./.test(s.text), `${ex.id}: ${s.text}`);
 });
+
+
+test('план с таймером не дублирует дозировку в подписи 3D', () => {
+  const ex = EXERCISES[0];
+  const steps = buildSteps(ex, '3×8', { hideDose: true });
+  assert.ok(!steps[0].text.includes('3×8'));
+  assert.ok(steps[0].text.includes('Работают'));
+});

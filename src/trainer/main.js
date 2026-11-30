@@ -7,6 +7,7 @@
 // view(имя), pause(bool), audit(), keys(), cam(…), pose(имя), muscles([…]).
 // В приложении Lev Pro Max страница стоит в iframe: шаг и упражнение уходят родителю (postMessage, type: 'state'), а он
 // присылает ход голосового вопроса (type: 'ask'): показ встаёт, вопрос и ответ идут в ту же подпись.
+import { createRenderLoop } from './render-loop.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -21,7 +22,7 @@ const Q = new URLSearchParams(location.search), DEBUG = Q.has('debug');
 let SHOW = Q.get('muscles') === 'all' ? MUSCLES : Q.get('muscles') === 'off' ? [''] : (Q.get('muscles') ?? '').split(',').filter((m) => MUSCLES.includes(m)); let ALL = SHOW.length > 0;
 const MODEL = /^[\w-]+$/.test(Q.get('model') ?? '') ? Q.get('model') : 'coach-v2';
 const PLAN = Q.has('plan'); // показ тренировки по очереди: имя и стрелки рисует приложение, сюда приходит дозировка из плана
-const ex = exerciseById(Q.get('ex')), steps = buildSteps(ex, Q.get('dose'));
+const ex = exerciseById(Q.get('ex')), steps = buildSteps(ex, Q.get('dose'), { hideDose: PLAN });
 const COL = { work: '#ff4d2e', stretch: '#2aa8ff', careful: '#ffc21a' };
 const VIEWS = { front: 0, side: ex.sideFrom === 'left' ? Math.PI / 2 : -Math.PI / 2, back: Math.PI, quarter: -Math.PI / 4 }; // quarter — спереди-сбоку: путь вперёд короче в кадре, человек крупнее // азимут камеры: тело смотрит в +Z, сбоку — с правой стороны (−X), если снаряд не там
 const EL = 0.1; // камера чуть сверху
@@ -33,7 +34,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 
 // ---------- Сцена ----------
 const canvas = $('c');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, mobile ? 1.5 : 2));
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.1;
@@ -83,7 +84,8 @@ if (ALL) { // проверка карты мышц: каждой свой цве
 // поставила паузу. dbgT — отладка задала секунду цикла напрямую: тогда шаги не идут и тело показано целиком.
 let si = 0, tau = 0, t = 0, held = false, stop = false, dbgT = null, ask = null, askTau = 0;
 let spans = [], shown = 0, view = ex.view ?? 'side';
-const paused = () => held || stop || !!ask;
+let appPaused = PLAN;
+const paused = () => appPaused || held || stop || !!ask;
 const cue = $('cue');
 function caption(html) { cue.innerHTML = html; spans = [...cue.querySelectorAll('span')]; shown = 0; }
 const spell = (text) => words(text).map((w) => `<span>${esc(w)}</span>`).join(' ');
@@ -94,6 +96,7 @@ function setStep(i, at = 0) {
   caption((st.kind === 'phase' ? `<b>${esc(typo(st.title))}.</b> ` : '') + spell(st.text));
   $('pace').textContent = typo(st.speed < 1 ? 'Замедленно в 2 раза' : ex.pace ?? 'В рабочем темпе'); // Лёва 23.11: «не понимаю, с какой скоростью выполнять»
   tell();
+  renderLoop.invalidate();
 }
 // Родителю (приложение): что сейчас на экране. Он кладёт это в контекст голосового вопроса.
 function tell() {
@@ -111,7 +114,14 @@ function setAsk(d) {
   else if (d.state === 'answer') caption(q + spell(d.text ?? ''));
   else if (d.state === 'error') caption(`<span class="on">${esc(typo(d.text ?? 'Не получилось. Попробуй ещё раз.'))}</span>`);
 }
-addEventListener('message', (e) => { if (e.origin === location.origin && e.data?.source === 'app' && e.data.type === 'ask') setAsk(e.data); });
+addEventListener('message', (e) => {
+  if (e.source !== parent || e.origin !== location.origin || e.data?.source !== 'app') return;
+  if (e.data.type === 'ask') { setAsk(e.data); renderLoop.invalidate(); }
+  if (e.data.type === 'playback' && typeof e.data.playing === 'boolean') {
+    const next = !e.data.playing;
+    if (appPaused !== next) { appPaused = next; renderLoop.invalidate(); }
+  }
+});
 
 // ---------- Камера ----------
 // Просвет кадра, свободный от текста: на телефоне между заголовком и подписью, на ПК правее панели слева.
@@ -196,21 +206,21 @@ let press = null;
 canvas.addEventListener('pointerdown', (e) => {
   try { canvas.setPointerCapture(e.pointerId); } catch {} // палец ушёл за край холста — отпускание всё равно придёт сюда
   press = { x: e.clientX, y: e.clientY, hold: false, moved: false, az: cam.az, el: cam.el };
-  press.timer = setTimeout(() => { if (press && !press.moved) { press.hold = true; held = true; } }, 220);
+  press.timer = setTimeout(() => { if (press && !press.moved) { press.hold = true; held = true; renderLoop.invalidate(); } }, 220);
 });
 canvas.addEventListener('pointermove', (e) => {
   if (!press) return;
   const dx = e.clientX - press.x, dy = e.clientY - press.y;
   if (!press.hold) { if (Math.hypot(dx, dy) > 10) press.moved = true; return; }
-  manual = true; cam.az = press.az - dx * 0.008; cam.el = clamp(press.el + dy * 0.006, 0.03, 1.2);
+  manual = true; cam.az = press.az - dx * 0.008; cam.el = clamp(press.el + dy * 0.006, 0.03, 1.2); renderLoop.invalidate();
 });
 function release(e, cancel) {
   if (!press) return;
   clearTimeout(press.timer);
   const p = press, dx = e.clientX - p.x, dy = e.clientY - p.y; press = null;
-  if (p.hold) { held = false; return; }
+  if (p.hold) { held = false; renderLoop.invalidate(); return; }
   if (cancel) return;
-  if (ask) { if (ask.state === 'answer' || ask.state === 'error') setAsk({ state: 'idle' }); return; }
+  if (ask) { if (ask.state === 'answer' || ask.state === 'error') { setAsk({ state: 'idle' }); renderLoop.invalidate(); } return; }
   if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) return nav(dx < 0 ? 1 : -1);
   if (p.moved) return;
   const d = e.clientX < innerWidth * 0.33 ? -1 : 1;
@@ -221,7 +231,7 @@ canvas.addEventListener('pointerup', (e) => release(e, false));
 canvas.addEventListener('pointercancel', (e) => release(e, true));
 addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLSelectElement) return;
-  if (e.key === 'ArrowRight') setStep(si + 1); else if (e.key === 'ArrowLeft') setStep(si - 1); else if (e.key === ' ') { stop = !stop; e.preventDefault(); }
+  if (e.key === 'ArrowRight') setStep(si + 1); else if (e.key === 'ArrowLeft') setStep(si - 1); else if (e.key === ' ') { stop = !stop; renderLoop.invalidate(); e.preventDefault(); }
 });
 
 // ---------- Модель ----------
@@ -326,9 +336,11 @@ loader.load(`${import.meta.env.BASE_URL}models/${MODEL}.glb`, (gltf) => {
   findOccluders();
   layout();
   setStep(0); show(null); stepCam(null); fadeOccluders(null);
-  document.body.classList.add('ready'); window.__ready = true;
+  document.body.classList.add('ready'); window.__ready = true; renderLoop.invalidate();
   if (DEBUG) window.__trainer = {
     ready: true,
+    performance: () => ({ frames: renderFrames, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
+      programs: renderer.info.programs.length, buffer: [canvas.width, canvas.height], paused: paused(), fpsLimit: mobile ? 30 : 60 }),
     set(s) { stop = true; dbgT = s; manual = false; show(null); stepCam(null); return phaseAt(ex, s); }, // секунда цикла напрямую, тело целиком
     step(i, u = 0) { stop = true; setStep(i, u * steps[(i % steps.length + steps.length) % steps.length].dur); stepCaption(tau); show(null); show(null); stepCam(null); return steps[si]; }, // шаг показа в доле u его длины
     steps,
@@ -414,26 +426,35 @@ loader.load(`${import.meta.env.BASE_URL}models/${MODEL}.glb`, (gltf) => {
     legR: T.legR,
     T,
   };
+  if (DEBUG) for (const key of ['set', 'step', 'view', 'pause', 'cam', 'pose', 'muscles', 'ask']) {
+    const fn = window.__trainer[key];
+    window.__trainer[key] = (...args) => { const result = fn(...args); renderLoop.invalidate(); return result; };
+  }
 }, undefined, (e) => { console.error('модель не загрузилась', e); cue.textContent = 'Модель не загрузилась. Обнови страницу.'; });
 
-// Размер холста меняем в начале кадра: смена размера стирает холст, а событие могло прийти после отрисовки.
-let resized = true;
-addEventListener('resize', () => { resized = true; });
-let last = performance.now();
-renderer.setAnimationLoop((now) => {
-  if (resized) { resized = false; layout(); }
-  const dt = Math.min(0.05, (now - last) / 1000); last = now;
-  if (T.rig) {
-    if (ask?.state === 'answer') { askTau += dt; stepCaption(askTau); }
-    else if (!ask) {
-      if (!paused() && dbgT == null) { tau += dt; if (tau >= steps[si].dur) setStep(si + 1); }
-      stepCaption(tau);
+// Paused scenes retain the last canvas image, without a continuously running RAF/GPU loop.
+let resized = true, renderFrames = 0;
+const renderLoop = createRenderLoop({
+  fps: mobile ? 30 : 60,
+  active: () => !!T.rig && ((!paused() && dbgT == null) || (ask?.state === 'answer' && shown < spans.length)),
+  frame(dt) {
+    if (resized) { resized = false; layout(); }
+    if (T.rig) {
+      if (ask?.state === 'answer') { askTau += dt; stepCaption(askTau); }
+      else if (!ask) {
+        if (!paused() && dbgT == null) { tau += dt; if (tau >= steps[si].dur) setStep(si + 1); }
+        stepCaption(paused() ? Infinity : tau);
+      }
+      fills.forEach((b, k) => { b.style.transform = `scaleX(${k < si ? 1 : k > si ? 0 : Math.min(1, tau / steps[si].dur)})`; });
+      if (!(DEBUG && stop)) show(paused() ? null : dt);
+      stepCam(paused() ? null : dt);
+      stepFollow(); fadeOccluders(paused() ? null : dt);
     }
-    fills.forEach((b, k) => { b.style.transform = `scaleX(${k < si ? 1 : k > si ? 0 : Math.min(1, tau / steps[si].dur)})`; });
-    if (!(DEBUG && stop)) show(dt); // в отладке на паузе позу не трогаем: её ставят set, step и pose
-    stepCam(dt);
-    stepFollow();
-    fadeOccluders(dt);
-  }
-  renderer.render(scene, camera);
+    renderer.render(scene, camera); renderFrames++;
+  },
 });
+addEventListener('resize', () => { resized = true; renderLoop.invalidate(); });
+document.addEventListener('visibilitychange', () => renderLoop.visibility());
+addEventListener('pagehide', () => renderLoop.dispose());
+addEventListener('pageshow', () => renderLoop.visibility());
+renderLoop.invalidate();

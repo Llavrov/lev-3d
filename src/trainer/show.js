@@ -16,11 +16,11 @@ export const wordsShown = (tau) => Math.max(0, Math.floor((tau - LEAD) / WORD) +
 
 // Шаг: kind (whole, phase, careful), title, text, отрезок цикла from..to в секундах, speed (доля обычного темпа),
 // dur — длина шага, focus — { role: work | stretch | careful, list } или null (тело целиком).
-export function buildSteps(ex, dose) { // dose — дозировка из плана тренировки вместо своей
+export function buildSteps(ex, dose, { hideDose = false } = {}) { // dose — дозировка из плана тренировки вместо своей
   const cyc = cycleOf(ex), m = ex.muscles, work = m.work.filter((x) => !m.careful.includes(x)), main = work.length ? work : m.work;
   const mk = (o, max = MAX) => ({ ...o, dur: Math.max(readTime(o.text), Math.min((o.to - o.from) / o.speed, max)) });
   const steps = [mk({ kind: 'whole', title: 'Целиком', from: 0, to: cyc * (cyc < 5 ? 2 : 1), speed: 1, focus: null, // короткое движение — дважды
-    text: `${dose || `${ex.dose.sets} × ${ex.dose.reps}, отдых ${ex.dose.rest_s} с`}.${about('Работают', main)}` }, ex.follow ? 12 : MAX)]; // бег туда и обратно длиннее 8 с: не обрывать на полпути
+    text: hideDose ? about('Работают', main).trim() : `${dose || `${ex.dose.sets} × ${ex.dose.reps}, отдых ${ex.dose.rest_s} с`}.${about('Работают', main)}` }, ex.follow ? 12 : MAX)]; // бег туда и обратно длиннее 8 с: не обрывать на полпути
   let t = 0;
   // бег вполсилы выглядит не бегом (Лёва 24.11: «слишком медленно бежит»): фазы бега идут в настоящем темпе
   for (const p of ex.phases) {
