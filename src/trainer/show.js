@@ -35,5 +35,11 @@ export function buildSteps(ex, dose, { hideDose = false } = {}) { // dose — д
     text: `Ошибки: ${ex.mistakes.map((s) => s[0].toLowerCase() + s.slice(1)).join('; ')}.` }, 6));
   return steps;
 }
+// Превью каталога (?thumb=1): петля — один цикл в настоящем темпе; цикл длиннее max (планка 31 с, 90/90 48 с) ускоряется
+// до max, иначе гифка весит мегабайты и почти стоит. at(t) — секунда цикла в секунду петли, конец петли = её начало.
+export function thumbLoop(cycle, max = 6) {
+  const sec = Math.min(cycle, max);
+  return { sec, rate: cycle / sec, at: (t) => (((t * cycle) / sec) % cycle + cycle) % cycle };
+}
 // Секунда цикла в момент tau шага: движение идёт своим темпом и стоит в конце отрезка, пока дочитывается подпись.
 export const cycleTime = (step, tau) => step.from + Math.min(Math.max(tau, 0) * step.speed, step.to - step.from);

@@ -80,3 +80,16 @@ test('план с таймером не дублирует дозировку в
   assert.ok(!steps[0].text.includes('3×8'));
   assert.ok(steps[0].text.includes('Работают'));
 });
+
+import { thumbLoop } from '../src/trainer/show.js';
+test('превью каталога: короткий цикл в настоящем темпе, длинный ускорен до потолка, петля замыкается', () => {
+  const short = thumbLoop(4);
+  assert.equal(short.sec, 4); assert.equal(short.rate, 1);
+  assert.equal(short.at(1.5), 1.5);
+  assert.equal(short.at(short.sec), 0); // последний кадр петли = первый: на стыке нет рывка
+  const long = thumbLoop(31, 6);
+  assert.equal(long.sec, 6);
+  assert.ok(Math.abs(long.at(3) - 15.5) < 1e-9);
+  assert.equal(long.at(6), 0);
+  assert.ok(long.at(-0.1) >= 0);
+});

@@ -16,11 +16,12 @@ import { useDQS } from '../dqs.js';
 import { EXERCISES, exerciseById, phaseAt, cycleOf, typo, RU, MUSCLES } from './exercises.js';
 import { mapMuscles, patchMaterial, setTargets, stepMuscles, setJoints, muscleFocus, JOINT_BONES, U, DEBUG_COLORS } from './muscles.js';
 import { setupBody, testPose } from './poses.js';
-import { buildSteps, cycleTime, wordsShown, words } from './show.js';
+import { buildSteps, cycleTime, wordsShown, words, thumbLoop } from './show.js';
 
 const Q = new URLSearchParams(location.search), DEBUG = Q.has('debug');
 let SHOW = Q.get('muscles') === 'all' ? MUSCLES : Q.get('muscles') === 'off' ? [''] : (Q.get('muscles') ?? '').split(',').filter((m) => MUSCLES.includes(m)); let ALL = SHOW.length > 0;
 const MODEL = /^[\w-]+$/.test(Q.get('model') ?? '') ? Q.get('model') : 'coach-v2';
+const THUMB = Q.has('thumb'); // превью каталога в приложении: только модель в квадрате, кадры рисует window.__film (съёмка scene-shoot)
 const PLAN = Q.has('plan'); // показ тренировки по очереди: имя и стрелки рисует приложение, сюда приходит дозировка из плана
 const ex = exerciseById(Q.get('ex')), steps = buildSteps(ex, Q.get('dose'), { hideDose: PLAN });
 const COL = { work: '#ff4d2e', stretch: '#2aa8ff', careful: '#ffc21a' };
@@ -35,7 +36,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 // ---------- Сцена ----------
 const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, mobile ? 1.5 : 2));
+renderer.setPixelRatio(THUMB ? devicePixelRatio : Math.min(devicePixelRatio, mobile ? 1.5 : 2));
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.1;
 const BG = '#17181b';
@@ -69,6 +70,7 @@ pick.innerHTML = EXERCISES.map((e) => `<option value="${e.id}"${e === ex ? ' sel
 const openEx = (id) => { const q = new URLSearchParams(location.search); q.set('ex', id); location.search = q.toString(); };
 pick.addEventListener('change', () => openEx(pick.value));
 if (PLAN) document.body.classList.add('plan');
+if (THUMB) document.body.classList.add('thumb');
 // Соседнее упражнение: в показе тренировки его открывает приложение (type: 'nav'), иначе листаем весь список.
 const nav = (d) => (PLAN ? parent.postMessage({ source: 'trainer', type: 'nav', d }, location.origin) : openEx(EXERCISES[(EXERCISES.indexOf(ex) + d + EXERCISES.length) % EXERCISES.length].id));
 document.title = ex.name; $('name').textContent = typo(ex.name);
@@ -83,7 +85,7 @@ if (ALL) { // проверка карты мышц: каждой свой цве
 // si — шаг, tau — секунда шага. Показ стоит, пока палец держит экран (held), идёт голосовой вопрос (ask) или отладка
 // поставила паузу. dbgT — отладка задала секунду цикла напрямую: тогда шаги не идут и тело показано целиком.
 let si = 0, tau = 0, t = 0, held = false, stop = false, dbgT = null, ask = null, askTau = 0;
-let spans = [], shown = 0, view = ex.view ?? 'side';
+let spans = [], shown = 0, view = (THUMB ? ex.thumbView : undefined) ?? ex.view ?? 'side'; // thumbView — ракурс превью, если ракурс показа рассчитан на высокий экран
 let appPaused = PLAN;
 const paused = () => appPaused || held || stop || !!ask;
 const cue = $('cue');
@@ -132,9 +134,10 @@ function layout() {
   const W = innerWidth, H = innerHeight;
   renderer.setSize(W, H, false);
   camera.aspect = W / H;
-  const top = $('top').getBoundingClientRect().bottom + 8;
+  let top = $('top').getBoundingClientRect().bottom + 8;
   let bottom = $('bottom').getBoundingClientRect().top - 8, left = 12, right = W - 12;
-  if (W >= 760) { bottom = H - 16; left = $('bottom').getBoundingClientRect().right + 24; }
+  if (THUMB) { top = 0; bottom = H; left = 0; right = W; } // текста нет: кадр весь под человеком
+  else if (W >= 760) { bottom = H - 16; left = $('bottom').getBoundingClientRect().right + 24; }
   bottom = Math.max(bottom, top + H * 0.3);
   band = { fx: (right - left) / W, fy: (bottom - top) / H };
   camera.setViewOffset(W, H, W / 2 - (left + right) / 2, H / 2 - (top + bottom) / 2, W, H);
@@ -158,7 +161,14 @@ const cam = { az: 0, el: EL, d: 5, c: new THREE.Vector3(0, 0.9, 0) }, goal = { a
 let manual = false, focusOn = false; // focusOn — цель камеры сейчас крупный план мышцы, а не всё тело
 const camOff = new THREE.Vector3();
 function wholeGoal() { focusOn = false; return wholeGoal0(); }
-function wholeGoal0() { const f = fit(azOf(view)); goal.az = f.az; goal.el = EL; goal.d = f.d; goal.c.copy(f.target); }
+function wholeGoal0() {
+  const f = fit(azOf(view)); goal.az = f.az; goal.el = EL; goal.d = f.d; goal.c.copy(f.target);
+  if (thumbCam) { // превью: кадр по коже тела за весь цикл (thumbFrame), у бегуна он едет с тазом
+    goal.d = thumbCam.d; goal.c.copy(thumbCam.c);
+    if (ex.follow) { const h = T.rig.b.Hips.getWorldPosition(new THREE.Vector3()); goal.c.x += h.x; goal.c.z += h.z; }
+  }
+}
+let thumbCam = null;
 // Крупный план мышц и суставов list: центр — середина их точек на коже, камера со стороны, куда смотрит кожа, но ближе
 // к обычному ракурсу (за тело без нужды не уходим) и не из-под пола. Дистанция — чтобы участок занял около трети кадра.
 function focusGoal(list) {
@@ -245,7 +255,7 @@ function show(dt) {
   t = dbgT ?? cycleTime(st, tau);
   const ph = poseAt(t);
   T.wrap.updateMatrixWorld(true);
-  const pulse = DEBUG ? 0.85 : 0.62 + 0.3 * Math.sin(performance.now() / 1000 * Math.PI * 2 / 1.8), map = {};
+  const pulse = DEBUG || THUMB ? 0.85 : 0.62 + 0.3 * Math.sin(performance.now() / 1000 * Math.PI * 2 / 1.8), map = {};
   if (ALL) for (const m of SHOW) map[m] = [DEBUG_COLORS[MUSCLES.indexOf(m)], 0.95];
   else if (whole) {
     for (const m of ex.muscles.work) map[m] = [COL.work, 0.9];
@@ -337,6 +347,7 @@ loader.load(`${import.meta.env.BASE_URL}models/${MODEL}.glb`, (gltf) => {
   layout();
   setStep(0); show(null); stepCam(null); fadeOccluders(null);
   document.body.classList.add('ready'); window.__ready = true; renderLoop.invalidate();
+  if (THUMB) startThumb();
   if (DEBUG) window.__trainer = {
     ready: true,
     performance: () => ({ frames: renderFrames, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
@@ -430,7 +441,77 @@ loader.load(`${import.meta.env.BASE_URL}models/${MODEL}.glb`, (gltf) => {
     const fn = window.__trainer[key];
     window.__trainer[key] = (...args) => { const result = fn(...args); renderLoop.invalidate(); return result; };
   }
-}, undefined, (e) => { console.error('модель не загрузилась', e); cue.textContent = 'Модель не загрузилась. Обнови страницу.'; });
+}, undefined, (e) => { console.error('модель не загрузилась', e); cue.textContent = 'Модель не загрузилась. Обнови страницу.'; if (THUMB) document.title = 'ошибка: модель не загрузилась'; });
+
+// Превью каталога: страница-ролик для scene-shoot (адаптер film). render(t) ставит момент петли без настоящих часов,
+// цикл длиннее 6 с ускорен (thumbLoop). Показ стоит (stop), подписи и шаги не идут, подсветка как на шаге «Целиком».
+function startThumb() {
+  stop = true;
+  const C = cycleOf(ex) * (ex.span ?? 1), loop = thumbLoop(C, +Q.get('sec') || 6), dt = 1 / 12;
+  // Кадр по коже, а не по снарядам: стойка, стена и гриф могут уйти за край, голова, кисти и стопы нет (приёмка 01.12).
+  const pts = [];
+  for (let i = 0; i < 64; i++) pts.push(...skinPoints(C * i / 64, ex.follow));
+  thumbCam = thumbFrame(pts);
+  // Подсветка плавно меняется между фазами (stepMuscles с dt): перед кадром прогоняем 0,7 с до него, так цвет зависит
+  // только от момента петли и на стыке не мигает.
+  const render = (s) => {
+    for (let k = 8; k >= 0; k--) { dbgT = loop.at(s - k * dt); show(dt); }
+    manual = false; stepCam(null); stepFollow(); fadeOccluders(null); renderer.render(scene, camera);
+  };
+  render(0);
+  // Замер приёмки: в N кадрах петли рамка кожи в кадре — запас до края (доля кадра, худший кадр) и доля кадра под телом.
+  const check = (N = 48) => {
+    let margin = 1, at = 0, x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+    for (let f = 0; f < N; f++) {
+      render(loop.sec * f / N);
+      const r = projBox(skinPoints(null, false, 2, 1)); // другие вершины, чем при кадрировании: проверка честная
+      const m = Math.min(r.x0 + 1, 1 - r.x1, r.y0 + 1, 1 - r.y1) / 2;
+      if (m < margin) { margin = m; at = f; }
+      x0 = Math.min(x0, r.x0); x1 = Math.max(x1, r.x1); y0 = Math.min(y0, r.y0); y1 = Math.max(y1, r.y1);
+    }
+    render(0);
+    return { id: ex.id, margin: +margin.toFixed(3), at, h: +((y1 - y0) / 2).toFixed(2), w: +((x1 - x0) / 2).toFixed(2) };
+  };
+  window.__film = { ready: true, sec: +loop.sec.toFixed(3), rate: loop.rate, render, check };
+}
+// Точки кожи (каждая step-я вершина, тот же скиннинг, что у камеры крупного плана) в мире; t — поставить позу момента цикла,
+// rel — сдвинуть на таз по полу (бегун: кадр едет за ним).
+function skinPoints(t, rel, step = 6, from = 0) {
+  if (t != null) poseAt(t);
+  T.wrap.updateMatrixWorld(true); T.mesh.skeleton.update();
+  const n = T.mesh.geometry.attributes.position.count, out = [], h = rel ? T.rig.b.Hips.getWorldPosition(new THREE.Vector3()) : null;
+  for (let i = from; i < n; i += step) {
+    const p = T.mesh.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(T.mesh.matrixWorld);
+    if (h) { p.x -= h.x; p.z -= h.z; }
+    out.push(p);
+  }
+  return out;
+}
+function projBox(pts) {
+  camera.updateMatrixWorld(); const r = { x0: 1, x1: -1, y0: 1, y1: -1 }, v = new THREE.Vector3();
+  for (const p of pts) { v.copy(p).project(camera); r.x0 = Math.min(r.x0, v.x); r.x1 = Math.max(r.x1, v.x); r.y0 = Math.min(r.y0, v.y); r.y1 = Math.max(r.y1, v.y); }
+  return r;
+}
+// Камера, в которую влезают все точки с запасом 6 % от края: дальность по худшей точке, центр сдвигается к середине
+// проекции (три прохода хватает, дальность пересчитана под итоговый центр).
+function thumbFrame(pts) {
+  const az = azOf(view), dir = sph(az, EL), right = new THREE.Vector3(Math.cos(az), 0, -Math.sin(az)), up = new THREE.Vector3().crossVectors(dir, right);
+  const k = Math.tan(deg(camera.fov / 2)) * 0.88, th = k * camera.aspect, tv = k;
+  const c = new THREE.Box3().setFromPoints(pts).getCenter(new THREE.Vector3()), r = new THREE.Vector3();
+  let d = 0;
+  for (let it = 0; it < 3; it++) {
+    d = 0;
+    for (const p of pts) { r.subVectors(p, c); d = Math.max(d, r.dot(dir) + Math.abs(r.dot(right)) / th, r.dot(dir) + Math.abs(r.dot(up)) / tv); }
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (const p of pts) { r.subVectors(p, c); const z = d - r.dot(dir); const u = r.dot(right) / z, v = r.dot(up) / z; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+    c.addScaledVector(right, (u0 + u1) / 2 * d).addScaledVector(up, (v0 + v1) / 2 * d);
+  }
+  d = 0; let near = 0; // дальность под окончательный центр
+  for (const p of pts) { r.subVectors(p, c); near = Math.max(near, r.dot(dir)); d = Math.max(d, r.dot(dir) + Math.abs(r.dot(right)) / th, r.dot(dir) + Math.abs(r.dot(up)) / tv); }
+  // Лежащий вдоль взгляда (растяжка «спящего», наружная ротация лёжа) иначе снят в упор: голова на полкадра, ноги точкой.
+  // Ближняя точка тела не ближе 0,6 дальности: перспектива как у обычного кадра.
+  return { c, d: Math.max(d, near * 2.5) };
+}
 
 // Paused scenes retain the last canvas image, without a continuously running RAF/GPU loop.
 let resized = true, renderFrames = 0;
